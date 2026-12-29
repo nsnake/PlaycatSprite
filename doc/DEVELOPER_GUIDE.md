@@ -30,13 +30,15 @@ PlaycatSprite/
 │   ├── SpriteComposer.h/.cpp # 模式/翻转/FrameBuffer/blitClipped/compose
 │   ├── Animation.h/.cpp      # 帧动画（时间累加）
 │   ├── SpriteRenderer.h      # 渲染器抽象接口
-│   ├── U8g2SpriteRenderer.h/.cpp  # U8g2 全缓冲适配
+│   ├── U8g2SpriteRenderer.h/.cpp  # U8g2 tile 缓冲适配（全缓冲 + 页窗口）
 │   └── Sprite.h              # 精灵对象（组合 Animation）
-├── examples/                 # 5 个 Arduino 示例（独立子目录）
+├── examples/                 # 6 个 Arduino 示例（独立子目录）
 │   ├── StaticSprite/  SpriteAnimation/  SpriteDrawModes/
-│   ├── TransparentSprite/  ExternalMask/
+│   ├── TransparentSprite/  ExternalMask/  PagedBufferSprite/
 ├── tests/
 │   ├── check_clip.cpp        # 主机自包含断言测试（无需 Arduino/U8g2）
+│   ├── paged_buffer.cpp      # 页缓冲窗口对拍（U8g2 桩驱动真实适配层，见 5.1）
+│   ├── stub/U8g2lib.h        # paged_buffer 用的最小 U8g2 桩（仅适配层用到的 API 面）
 │   ├── sim_demo.cpp          # SDL 模拟器集成测试+演示（★依赖带 SDL 后端的 U8g2 源码，见 5.3）
 │   └── buffer_switch.cpp     # 全缓冲回归测试（★同上）
 ├── tools/
@@ -61,7 +63,8 @@ PlaycatSprite/
 │                        ▲ 抽象接口，Sprite 只认这个                 │
 │                        │                                         │
 │  U8g2SpriteRenderer ───┘  把 u8g2 tile 缓冲包成 FrameBuffer 视图  │
-│        │ (hasFullBuffer 门禁: 非全缓冲直接返回)                    │
+│        │ (窗口化: 当前页 tile_curr_row 为顶、缓冲 tile 高为高, y 平移; │
+│        │  非全缓冲须由用户在 picture loop 内逐页调用 draw)          │
 │        ▼                                                         │
 │  blitClipped (SpriteComposer.cpp)                                │
 │    layoutCompatible 校验 ─► resolveAssetPlanes 定平面 ─►         │
@@ -74,10 +77,10 @@ PlaycatSprite/
 
 - **Sprite 从不接触显示驱动**。它只保存状态并把 `(x, y, asset, frame, mode, flip)` 交给 `SpriteRenderer`。换显示实现 = 换一个 `SpriteRenderer` 子类，Sprite 与动画代码不用动。
 - **核心（Composer/Animation/Sprite）不依赖 U8g2**，这是它能在主机写独立断言测试的原因；唯一依赖 U8g2 的文件是 `U8g2SpriteRenderer.*`。代价是 umbrella 头 `PlaycatSprite.h` 里它也在列，无 U8g2 的环境不能含 umbrella 头（主页使用指南有对应说明）。
-- 缓冲适配把「u8g2 tile 布局」收敛在一处：`U8g2SpriteRenderer::draw` 现场拼一个 `FrameBuffer{显示宽, 显示高, tileWidth*8, GetBufferPtr}`，其余代码只认 `FrameBuffer` 的约定布局（页内纵向 LSB 在上）。
+- 缓冲适配把「u8g2 tile 布局」收敛在一处：`U8g2SpriteRenderer::draw` 现场拼一个窗口 `FrameBuffer{显示宽, 窗口高, tileWidth*8, GetBufferPtr}` 并把 `y` 平移进窗口坐标，其余代码只认 `FrameBuffer` 的约定布局（页内纵向 LSB 在上）。窗口顶取 `u8g2_GetBufferCurrTileRow()*8`、窗口高取 `u8g2_GetBufferTileHeight()*8` 并钳到显示高度内——全缓冲时窗口即全屏（`tile_curr_row` 恒 0、平移为零），页/半缓冲时窗口就是当前页，精灵与窗口不相交的那几页是空操作。
 - 动画对象归 Sprite 自己的成员（设计为组合而非继承），每个精灵独立帧号/节奏/循环开关。
 
-每帧数据流（以 SpriteAnimation 为例）：`millis()` 差值 → `Sprite::update` → `Animation::update` → `draw` → 渲染器拼 `FrameBuffer` → `blitClipped` 原地合成 tile 缓冲 → `u8g2.sendBuffer()` 上屏。中间无临时缓冲、无堆分配。
+每帧数据流（以 SpriteAnimation 为例）：`millis()` 差值 → `Sprite::update` → `Animation::update` → `draw` → 渲染器拼窗口 `FrameBuffer` → `blitClipped` 原地合成 tile 缓冲 → `u8g2.sendBuffer()` 上屏。中间无临时缓冲、无堆分配。页模式下同一数据流在 picture loop 内逐页执行：状态推进（`update`/改位置）在 loop 外一次完成，loop 内仅重复「画背景 → `draw` 合成当前页条带」，`nextPage()` 边画边发送该页。
 
 ---
 
@@ -103,7 +106,7 @@ PlaycatSprite/
 
 | 决策 | 为什么 | 代价/边界 |
 |---|---|---|
-| 直接合成进 U8g2 **全缓冲**，不支持页/半缓冲 | 页缓冲只有窗口几页，无法原地合成后一次刷屏；支持它需要每个显示对象挂页刷新钩子，接口会完全不同 | 必须 `_F_` 构造；小 RAM MCU 需核算缓冲占用（128×64=1KB） |
+| 直接合成进 U8g2 tile 缓冲，窗口化同时支持全缓冲与页/半缓冲（feature/1.1 起） | 合成是页局部操作（目的字节只依赖同页背景），U8g2 已公开当前页 `tile_curr_row`，适配层把精灵 `y` 平移进当前窗口、把窗口当 `FrameBuffer` 即可；页模式的代价不在库内，而在帧契约：用户须用 picture loop 且状态推进只能在循环外做一次 | `_F_` 仍是零心智负担的默认（RAM 够用时优先）；`_1_`/`_2_` 省 RAM（128×64：1024B→128B/256B）但背景/文字须逐页重绘、状态推进位置有坑，误用时只画顶部一页 |
 | **逐位聚集**而非预移位快 blit | 负坐标、任意 y 偏移、任意宽高、翻转、五种模式全部归一到同一条路径，正确性论证简单（先钳制、只读矩形内位） | 每像素至少一次源字节读；AVR 全屏逐帧绘制明显不划算 |
 | `Sprite` 组合 `Animation`（非继承） | 精灵的「状态」与「时钟」正交，各精灵独立节奏，方便单测 | Sprite 接口需逐一转发动画方法（已转发 play/pause/stop/setFrame/setLoop/setAnimation/update 与对应 getter） |
 | `SpriteRenderer` 抽象接口 | 显示驱动隔离；核心可在主机测 | `draw` 返回 `void` 使失败不可观测（审查 C3，改动属破坏性 API 变更） |
@@ -112,7 +115,7 @@ PlaycatSprite/
 | 资产描述符放 RAM、仅数组进 PROGMEM | 库以普通方式读 desc 字段，PROGMEM 里读 desc 在 AVR 上会错 | 每资产占十余字节 RAM——可忽略 |
 | 全局命名空间、无 STL、无堆 | Arduino 生态惯例与小 MCU 适配（兼容 C++11） | `compose` 等通用名理论上可与用户符号碰撞（审查 C9）；迁移到 namespace 是大版本破坏性变更 |
 
-**没有做的事（刻意或尚未）**：无精灵移动/速度、无包围盒/碰撞、无纯色矩形等图元（那是 U8g2 的工作）、无页缓冲模式、无失败状态上报、无 `namespace`。
+**没有做的事（刻意或尚未）**：无精灵移动/速度、无包围盒/碰撞、无纯色矩形等图元（那是 U8g2 的工作）、无失败状态上报、无 `namespace`。页/半缓冲已于 feature/1.1 支持（窗口化适配，见上表）；旋转构造与非竖排 LSB 布局下的窗口行为仍属未验证边界。
 
 > 性能参考（仅量级，主机测得）：本机 g++ -O2 下 16×16 SELF_MASKED 约 0.93 µs/次——主机数据不能外推到 AVR，请按「覆盖目的字节数 × 8 次源读取（掩码模式另加等量的掩码平面读取）」的公式估算目标平台的 Flash 读取次数，再乘以该平台单次读取成本。
 
@@ -145,13 +148,23 @@ g++ -std=c++17 -Wall -Wextra -O2 -Isrc \
 | umbrella 头在无 U8g2 主机包含 | ❌ 如期失败（`U8g2lib.h` not found）——预期行为，见使用指南故障表；只含核心头正常 |
 | C4 修复后新增的重播断言 | ⚠️ 尚未运行（修改时的机器没有 C++ 编译器）；断言总数比 787,184 多 8 条，重跑后以实际输出为准 |
 
+页缓冲回归测试 `tests/paged_buffer.cpp`（feature/1.1 新增）：用 `tests/stub/U8g2lib.h` 的最小桩驱动**真实** `U8g2SpriteRenderer.cpp`，逐页推进 `tile_curr_row` 拼装整帧，与全缓冲一次 `blitClipped` 的结果在 tile 高 1/2/3/全缓冲、四边溢出、跨页、负坐标、五模式、四翻转、高度非 8 倍数（末页钳制）下逐字节对拍，并以窗口尾哨兵+缓冲两端守卫字节检查无越界写（旧门禁移除后若窗口算错，这里最先爆）。结果（2026-12-29，本机）：13 种几何×120 组随机用例加单测共 **12,011 项检查全过**；适配层与核心三文件另以 `-std=c++11 -Wall -Wextra -Wpedantic` 编译零警告。
+
+```bash
+g++ -std=c++11 -Wall -Wextra -O2 -Isrc -Itests/stub \
+    tests/paged_buffer.cpp src/U8g2SpriteRenderer.cpp \
+    src/SpriteComposer.cpp src/Animation.cpp \
+    -o /tmp/paged_buffer && /tmp/paged_buffer
+# 期望: PAGED BUFFER TESTS PASSED (12011 checks, 0 failures)
+```
+
 ### 5.2 Arduino 示例构建（本次未验证）
 
-本环境无 Arduino 工具链，`examples/*/*.ino` 与 `src/U8g2SpriteRenderer.cpp` **未在本次验证中编译**。常规流程（Arduino IDE）：装本库 + U8g2 → 选板与显示串口接线 → 逐个打开示例上传。目标板示例均以 SSD1306 128×64 `_F_` 为例，换显示器只改构造行。
+本环境无 Arduino 工具链，`examples/*/*.ino` **未在本次验证中编译**（其中 `PagedBufferSprite` 用到的 `_1_` 构造名、`firstPage()/nextPage()/drawHLine()` 均为官方 U8g2 API，已对照其头文件核名；真机编译仍待 Arduino 环境）。`src/U8g2SpriteRenderer.cpp` 本身已由 5.1 的 `paged_buffer` 主机测试以桩头编译并运行覆盖，但对照真实 `U8g2lib.h` 的编译要到 Arduino 环境才算数。常规流程（Arduino IDE）：装本库 + U8g2 → 选板与显示串口接线 → 逐个打开示例上传。目标板示例除 `PagedBufferSprite`（`_1_`）外均以 SSD1306 128×64 `_F_` 为例，换显示器只改构造行（页构造须同时改帧写法，见使用指南 1.2）。
 
 ### 5.3 SDL 模拟器测试 `sim_demo.cpp` / `buffer_switch.cpp`（★依赖仓外 U8g2 模拟器源码）
 
-这两个文件测的是真实 `U8g2SpriteRenderer` 对真实 u8g2 tile 缓冲的契约（全缓冲识别、半缓冲被拒且不写入、`begin()` 必须直接全缓冲的回归）。它们 `#include "U8g2lib.h"` / `"u8g2.h"`，依赖的是**带 SDL 后端的魔改 U8g2 源码**（`cppsrc/` + `csrc/`，含 `u8g2_SetupBuffer_SDL_128x64` 等 SDL 入口），本仓库不随附。拆分前它来自模拟器工程 `u8g2Simulate-c++/cppsrc/`，本机旧工程仍在（其 `build/` 里留有此前构建的 `sim_demo.exe` 与 `buffer_switch.exe`）；Arduino 官方 U8g2 库没有这些 SDL 入口，不能直接替代。
+这两个文件测的是真实 `U8g2SpriteRenderer` 对真实 u8g2 tile 缓冲的契约（全缓冲识别、半缓冲窗口内绘制/窗口外不写、`begin()` 必须直接全缓冲的回归——该回归是 SDL 包装层旧约定，与库本身的页支持无关）。它们 `#include "U8g2lib.h"` / `"u8g2.h"`，依赖的是**带 SDL 后端的魔改 U8g2 源码**（`cppsrc/` + `csrc/`，含 `u8g2_SetupBuffer_SDL_128x64` 等 SDL 入口），本仓库不随附。拆分前它来自模拟器工程 `u8g2Simulate-c++/cppsrc/`，本机旧工程仍在（其 `build/` 里留有此前构建的 `sim_demo.exe` 与 `buffer_switch.exe`）；Arduino 官方 U8g2 库没有这些 SDL 入口，不能直接替代。
 
 真正的缺口在构建入口：三个测试都没有构建目标，只能手工编译。大致需要 `-Isrc -I<cppsrc> -I<csrc>` 加上 SDL 的 include 与链接选项（可参照旧模拟器工程 `Makefile` 的 `CXXFLAGS`/`LDFLAGS`）。这两个测试在拆分后是否仍能编译通过尚未验证（审查 C11）。
 
@@ -245,7 +258,7 @@ public:
 
 - **P1（小修复、低风险，建议下个补丁版）**：`blitClipped` 补 `fb.bytes` 非空校验、`layoutCompatible` 的 EXTERNAL 分支补 `bitmap` 检查（C1/C2）；生成器补尺寸/帧数/时长/`--name` 校验（C7）；修正 `ExternalMask.ino` 错位的 ASCII 注释（C8）；给 `FrameBuffer` 加默认成员初始化消灭未赋值坑。
 - **P2（语义修正，需行为版本说明）**：`Animation::play()` 在 finished 后回绕到首帧（C4，**已修复**，发版说明需注明行为变化）；`begin` 对 `frameCount==0` 钳为 1（C6）；`Sprite` 增 `getFrameDuration()` 查询补缺口。C5（切换资产保留循环开关）不改行为，已在使用指南与 API 参考中写明。
-- **P3（大版本/架构级）**：`draw` 改为可报告失败（返回值或状态查询）以根治静默不画（C3）；命名空间化（C9）；支持页缓冲需重新设计「绘制—刷页」契约；发布元数据收尾（C10：`LICENSE`/`keywords.txt`/`library.json` 已补，`url`/`repository` 待远端仓库）；给测试补构建目标（C11）。
+- **P3（大版本/架构级）**：`draw` 改为可报告失败（返回值或状态查询）以根治静默不画（C3）；命名空间化（C9）；发布元数据收尾（C10：`LICENSE`/`keywords.txt`/`library.json` 已补，`url`/`repository` 待远端仓库）；给测试补构建目标（C11）。页缓冲支持已于 feature/1.1 实施（适配层窗口化，无需重设计契约；用户侧改用 picture loop，见使用指南 1.2/1.3），后续可选增强是渲染器侧封装 `firstPage/nextPage` 的回调式 `renderFrame` 辅助以防误用。
 
 `src/` 目前只实施了 C4（`Animation::play()`）；上表其余条目均未实施，均在审查文档中以「确认/建议/影响」形式列明，改代码时请同步更新对应文档章节。
 
@@ -281,4 +294,4 @@ public:
 | 设计 §9 渲染器接口 | 抽象渲染层 | API 第 6 节、开发指南 2/6.1 |
 | 设计 §10 合成公式 | compose 的 bit 运算 | API 4.3、开发指南第 3 节 |
 | 设计 §11.2/§11.4 | 逐字节聚集 blit 与验收用例 | 开发指南第 3 节、§5.1 测试覆盖 |
-| 设计 §12 | U8g2 全缓冲适配 | API 第 7 节、使用指南 1.2 |
+| 设计 §12 | U8g2 tile 缓冲适配（全缓冲 + 页窗口） | API 第 7 节、使用指南 1.2/1.3 |

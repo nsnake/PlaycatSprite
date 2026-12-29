@@ -15,9 +15,10 @@
  * Buffer notes (verified against the U8g2 SDL-simulator csrc linked here):
  *   u8g2_SetupBuffer_SDL_128x64_4 (the C++ wrapper's default begin()) uses
  *   tile_buf_height = 3 -> 24 pixel rows -> NOT a full buffer. The renderer
- *   must reject it. The full-buffer setup u8g2_SetupBuffer_SDL_128x64 uses
- *   tile_buf_height = 8 and is used here explicitly; begin() is never
- *   called.
+ *   draws into it window-wise: only the tile rows covered by the current
+ *   picture-loop pass (tile_curr_row) are touched. The full-buffer setup
+ *   u8g2_SetupBuffer_SDL_128x64 uses tile_buf_height = 8 and is used here
+ *   explicitly for most checks; begin() is never called.
  */
 
 #include <PlaycatSprite.h>
@@ -204,7 +205,7 @@ static int selfTest() {
     SIM_CHECK(bufPixel(u8g2, 10, 12) == 0, "flip HV: dark source (7,0) mirrored to (0,7)");
     SIM_CHECK(bufPixel(u8g2, 10, 5) == 1, "flip HV: source (7,7) mirrored to (0,0)");
 
-    /* --- half-buffer setup must be rejected -------------------------- */
+    /* --- half-buffer setup draws only the current window ------------- */
     {
         U8G2 half; /* the C++ wrapper's begin() would use exactly this setup */
         u8g2_SetupBuffer_SDL_128x64_4(half.getU8g2(), &u8g2_cb_r0);
@@ -212,11 +213,23 @@ static int selfTest() {
         half.setPowerSave(0);
         U8g2SpriteRenderer halfRenderer(half);
         SIM_CHECK(!halfRenderer.hasFullBuffer(),
-                  "SDL_128x64_4 (tile_buf_height=3) rejected as half buffer");
+                  "SDL_128x64_4 (tile_buf_height=3) is not a full buffer");
+        SIM_CHECK(halfRenderer.needsPictureLoop(),
+                  "SDL_128x64_4 must need the picture loop");
+        /* Window covers rows 0..23 (tile_curr_row=0 after setup): a
+         * sprite at y=40 is entirely below it and must not be drawn. */
         half.clearBuffer();
-        halfRenderer.draw(0, 0, diamondAsset, 0, SPRITE_OVERWRITE);
+        halfRenderer.draw(10, 40, diamondAsset, 0, SPRITE_OVERWRITE);
         SIM_CHECK(bufAllZero(half),
-                  "rejected renderer must not write into the half buffer");
+                  "sprite below the current window must not be drawn");
+        /* A sprite inside the window draws normally (page-local pixels
+         * are readable with the same addressing as the full buffer). */
+        half.clearBuffer();
+        halfRenderer.draw(10, 5, diamondAsset, 0, SPRITE_OVERWRITE);
+        SIM_CHECK(bufPixel(half, 13, 6) == 1,
+                  "half buffer: sprite inside the window is drawn");
+        SIM_CHECK(bufPixel(half, 17, 9) == 1,
+                  "half buffer: row4 bit7 drawn");
     }
 
     if (g_fail == 0) std::printf("SIM SELF-TEST PASSED\n");

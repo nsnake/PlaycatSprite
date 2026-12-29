@@ -10,7 +10,7 @@
 4. [SpriteComposer.h/.cpp — 帧缓冲与 blit](#4-spritecomposerhcpp--帧缓冲与-blit)
 5. [Animation.h/.cpp — 帧动画控制](#5-animationhcpp--帧动画控制)
 6. [SpriteRenderer.h — 渲染器抽象接口](#6-spriterendererh--渲染器抽象接口)
-7. [U8g2SpriteRenderer.h/.cpp — U8g2 全缓冲适配器](#7-u8g2spriterendererhcpp--u8g2-全缓冲适配器)
+7. [U8g2SpriteRenderer.h/.cpp — U8g2 适配器](#7-u8g2spriterendererhcpp--u8g2-适配器)
 8. [Sprite.h — 精灵对象](#8-spriteh--精灵对象)
 9. [PlaycatSprite.h — 总头文件](#9-playcatspriteh--总头文件)
 
@@ -25,7 +25,7 @@
 | `SpriteComposer.h/.cpp` | 绘制模式/翻转枚举、`FrameBuffer`、位合成 `compose`、兼容性检查、裁剪 blit `blitClipped` | 上两者 |
 | `Animation.h/.cpp` | 时间累加式帧控制器 | `<stdint.h>` |
 | `SpriteRenderer.h` | 渲染器抽象基类 | `SpriteComposer.h` |
-| `U8g2SpriteRenderer.h/.cpp` | 把 U8g2 全缓冲包装成 `FrameBuffer` 的适配器 | `SpriteRenderer.h`、U8g2 |
+| `U8g2SpriteRenderer.h/.cpp` | 把 U8g2 tile 缓冲（含页窗口）包装成 `FrameBuffer` 的适配器 | `SpriteRenderer.h`、U8g2 |
 | `Sprite.h` | 精灵对象：资产+位置+模式+翻转+自己的 `Animation` | 资产/合成/动画头 |
 | `PlaycatSprite.h` | 一站式包含上述全部头 | 含 U8g2 |
 
@@ -126,7 +126,7 @@ enum SpriteFlip : uint8_t {
 
 ### 4.2 `struct FrameBuffer`
 
-u8g2「vertical top lsb」全缓冲布局的内存视图（不拥有内存）：
+u8g2「vertical top lsb」tile 缓冲布局的内存视图（不拥有内存）；页模式下它只描述当前页窗口对应的那一组 tile 行，坐标以窗口左上为原点：
 
 ```cpp
 struct FrameBuffer {
@@ -245,12 +245,12 @@ public:
 ```
 
 - `Sprite` 只对这个接口编程，不直接接触显示驱动——任何「能把 `FrameBuffer` 喂给 `blitClipped`」的显示实现都可适配（开发指南有示例）。
-- `draw` 返回 `void`：**绘制失败（半缓冲、模式不匹配等）无法经此接口上报**，这是现行设计最大的可观测性缺口（审查 C3）。调用方应在初始化阶段自检（如 `U8g2SpriteRenderer::hasFullBuffer`）。
+- `draw` 返回 `void`：**绘制失败（模式不匹配等）无法经此接口上报**，这是现行设计最大的可观测性缺口（审查 C3）。缓冲构造选型可在初始化阶段自检（`U8g2SpriteRenderer::needsPictureLoop`，见第 7 节）。
 - 虚函数默认值注意：默认参数按静态类型决定，这里基类与 `U8g2SpriteRenderer` 都声明了 `SPRITE_FLIP_NONE`，经基类引用调用与经派生类调用行为一致。
 
 ---
 
-## 7. U8g2SpriteRenderer.h/.cpp — U8g2 全缓冲适配器
+## 7. U8g2SpriteRenderer.h/.cpp — U8g2 适配器
 
 ```cpp
 class U8g2SpriteRenderer : public SpriteRenderer {
@@ -259,14 +259,16 @@ public:
     void draw(int16_t x, int16_t y, const SpriteAsset& asset, uint8_t frame,
               SpriteMode mode, SpriteFlip flip = SPRITE_FLIP_NONE) override;
     bool hasFullBuffer() const;
+    bool needsPictureLoop() const;   // == !hasFullBuffer()
 private:
     U8G2& gfx;   // 非拥有引用，display 生命周期须长于渲染器（通常都是全局对象）
 };
 ```
 
-- `hasFullBuffer()` 的判定：`u8g2_GetBufferTileHeight() * 8 >= u8g2 显示高度`（缓冲行数覆盖整个高度即全缓冲）。构造选 `_F_` 则为 `true`；页/半缓冲为 `false`。
-- `draw()` 行为：非全缓冲 → **直接返回，不写缓冲**；全缓冲 → 以 `u8g2_GetBufferPtr` 为基址、`tileWidth*8` 为 `stride`、`getDisplayWidth/Height` 为宽高现拼 `FrameBuffer` 调 `blitClipped`，其返回值被**丢弃**（模式不匹配、非法帧等失败同样静默）。
-- 前置条件：调用 `draw` 前显示必须已完成 setup/begin（缓冲指针有效）。在 `setup()` 的对应时机检查 `hasFullBuffer()` 可以最早发现选错构造。
+- `hasFullBuffer()` 的判定不变：`u8g2_GetBufferTileHeight() * 8 >= u8g2 显示高度`（缓冲行数覆盖整个高度即全缓冲）。构造选 `_F_` 则为 `true`；页/半缓冲为 `false`。它现在只是查询（与帧契约配对检查），**不再门禁 `draw()`**；其反面 `needsPictureLoop()` 全缓冲时为 `false`、其余为 `true`。
+- `draw()` 行为（全缓冲与页/半缓冲统一）：取 `u8g2_GetBufferCurrTileRow()` 为窗口顶、缓冲 tile 高为窗口高（末页钳到显示高度内：窗口超出显示底边时按剩余行数截断），以 `u8g2_GetBufferPtr` 为基址、`tileWidth*8` 为 `stride`、显示宽为宽现拼窗口 `FrameBuffer`，坐标平移 `y - 窗口顶` 后调 `blitClipped`，其返回值被**丢弃**（模式不匹配、非法帧等失败同样静默）。全缓冲时窗口即全屏（`tile_curr_row` 恒 0），平移为零，与单缓冲旧行为一致。
+- **帧契约**：全缓冲用 `clearBuffer() → draw* → sprite.draw() → sendBuffer()` 一次式；页/半缓冲须在 picture loop 内每页调用一次（`firstPage()`/`do{…}while(nextPage())`，窗口外精灵在该页为空操作，状态推进放循环外）。页构造配一次式 `sendBuffer()` 只会发出当前页，属调用方误用（见使用指南 1.2/1.3、`examples/PagedBufferSprite`）。
+- 前置条件：调用 `draw` 前显示必须已完成 setup/begin（缓冲指针有效，窗口行号须由 `firstPage()`/`nextPage()` 正常推进）。`setup()` 里用 `needsPictureLoop()` 核对构造与帧写法是否配对。
 - 头文件包含：`ARDUINO` 定义时 `#include <U8g2lib.h>`，否则 `#include "U8g2lib.h"`（后者供把 U8g2 源码加入 include 路径的主机模拟环境）。
 
 ---
@@ -295,7 +297,7 @@ public:
 关键语义：
 
 - `setAsset(a)`：采用资产指针（不拷贝、须保证其生命周期长于本对象）；`a != nullptr` 时动画重置为 `a->frameCount`/`a->frameDuration` 并回第 0 帧暂停；`a == nullptr` 时动画配置为单帧（1 帧、1 ms），之后 `draw` 为空操作。**动画的循环开关在切换资产时被保留**（`Animation::begin` 不重置 `looping`）。模式/翻转/位置/可见性亦保留。自定义帧间隔在切换资产后被资产默认值覆盖。
-- `draw` 的空操作条件只有两个：`!visible` 或 `asset == nullptr`。帧号、模式合法性、是否全缓冲等更深的失败在渲染器层静默消化（上文朝向的注释）。
+- `draw` 的空操作条件只有两个：`!visible` 或 `asset == nullptr`。帧号、模式合法性等更深的失败在渲染器层静默消化（上文朝向的注释）；页模式下精灵与当前页窗口不相交时同样是静默空操作（下一页会再画对应条带）。
 - `setFrame` 在 `Sprite` 层先 `pause()` 再 `Animation::setFrame`：跳帧后保持暂停、余量清零。越界帧号不跳（动画层钳制），但暂停仍发生。
 - `Sprite` 无当前帧间隔 getter（只有写入口 `setAnimation`）；需要读当前值可持有 `Animation` 的场景请直接用第 5 节类。
 - `Sprite` 可安全按值拷贝（无堆资源、无所有权），拷贝后两个副本动画状态独立但共享资产指针。

@@ -2,13 +2,13 @@
 
 PlaycatSprite 是面向 U8g2 单色显示屏的精灵（Sprite）渲染与动画库：XBM 行主序资产存放在 PROGMEM，五种 Arduboy2 风格绘制模式，动画与主循环帧率解耦，逐像素裁剪的 blit 支持负坐标与四边溢出，另有水平/垂直翻转。
 
-库版本见根目录 `library.properties`（当前 `0.1.0`），唯一头依赖为 U8g2 库，显示对象必须使用 U8g2 的 **全缓冲（`_F_`）构造**。
+库版本见根目录 `library.properties`（当前 `0.1.0`），唯一头依赖为 U8g2 库。显示对象可用 U8g2 的 **全缓冲（`_F_`）构造**一次成帧，也可用 **页/半缓冲（`_1_`/`_2_`）构造**在 picture loop 内逐页绘制以省 RAM（细节见使用指南 1.2/1.3，构造与帧写法须配对）。
 
 ## 
 
 ## 30 秒上手
 
-先决条件：已安装 U8g2 库，显示器用全缓冲构造（如 `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`）。完整说明见使用指南第 1–3 节。
+先决条件：已安装 U8g2 库，显示器用全缓冲构造（如 `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`），或页缓冲构造加 picture loop 写法（见 `examples/PagedBufferSprite`）。完整说明见使用指南第 1–3 节。
 
 ```cpp
 #include <U8g2lib.h>
