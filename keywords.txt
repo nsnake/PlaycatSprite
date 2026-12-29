@@ -57,6 +57,7 @@ clear	KEYWORD2
 getPixel	KEYWORD2
 setPixel	KEYWORD2
 hasFullBuffer	KEYWORD2
+needsPictureLoop	KEYWORD2
 
 #######################################
 # Constants (LITERAL1)

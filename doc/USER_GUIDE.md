@@ -46,30 +46,38 @@
 - 语言标准需要 **C++11**（源码用了 `constexpr` 函数、带底层类型的枚举、`override`、类内成员初始化等）。Arduino AVR / ESP32 等主流核心的默认编译均满足。
 - 平台：`library.properties` 写 `architectures=*`；实际边界是——定义了 `ARDUINO` 宏时库假定平台提供 `pgmspace.h` 与 `pgm_read_byte`（AVR、ESP8266、ESP32 等 Arduino 核心均提供，ESP 平台上其实现即普通内存读取）。无此头文件的核心会在 `BitmapReader.h` 报错，那种核心需要移植该宏（见开发指南）。
 
-### 1.2 必须使用 U8g2 全缓冲（`_F_`）构造
+### 1.2 `_F_` 全缓冲与 `_1_`/`_2_` 页缓冲两种构造
 
-库直接把像素合成进 U8g2 的 tile 缓冲，因此**只支持全缓冲**：
+构造名中间的内存段决定帧契约（`_F_` / `_1_` / `_2_`，如 `U8G2_SSD1306_128X64_NONAME_F_HW_I2C` 与同名 `_1_` 版）。两种都支持，但每帧的写法不同，**构造与帧写法必须配对**：
 
-- ✅ `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`（构造名中含 `_F_`）
-- ❌ `_1_` / `_2_` 等页缓冲构造、`SDL_128x64_4`（tile 高 3 页）一类半缓冲——渲染器会判定为非全缓冲并**静默不绘制**（不报错、不点亮）。
+| | `_F_` 全缓冲 | `_1_` / `_2_` 页/半缓冲（含 tile 高 3 页一类） |
+|---|---|---|
+| 缓冲覆盖 | 整个屏幕（128×64 = **1024 B**） | 只覆盖当前页窗口（`_1_` = 128 B、`_2_` = 256 B，仅按 128×64 计） |
+| 每帧写法 | `clearBuffer()` → 画背景 → `sprite.draw()` → `sendBuffer()`（见 1.3） | picture loop：`firstPage()` → `do { 画背景; sprite.draw(); } while (nextPage())`（见下） |
+| 适合 | RAM 够用时优先：一次成帧、最简单 | RAM 紧张时：以 ATmega328P（UNO，2 KB SRAM）配 128×64 为例，`_F_` 约吃掉一半 SRAM，`_1_` 只占 128 B |
 
-自检方式：构造渲染器后调用 `renderer.hasFullBuffer()`，在 `setup()` 里就能发现选错构造：
+页模式下渲染器按 U8g2 的当前页窗口（`u8g2_GetBufferCurrTileRow()`）裁剪精灵：精灵只在与当前页相交的那几趟被画出对应条带，跨页精灵自动拼接完整。两件事页模式下尤其注意：
+
+- **循环体里的一切都会重复执行**：背景、文字连同精灵每页重画一遍（这是 U8g2 页模式对所有绘图的固有要求）。`sprite.update(dt)`、改位置、读传感器等状态推进必须放在 `firstPage()` **之前**每帧只做一次，循环体内只允许无副作用的重复绘制；1.3 的绘制顺序在每页内保持不变（先背景、再精灵）。
+- **不要用 `sendBuffer()` 一次式写法配页构造**：它只发送当前页窗口，画面只会剩下顶部一页。用了 `_1_`/`_2_` 就走完整 picture loop；用了 `_F_` 就用 1.3 的一次式序列。反之 picture loop 配 `_F_` 也能工作（只跑一趟），只是没必要。完整示例见 `examples/PagedBufferSprite`。
+
+自检方式：构造渲染器后用 `renderer.needsPictureLoop()`（全缓冲返回 `false`、页/半缓冲返回 `true`；`hasFullBuffer()` 为其反面，均可直接调用选对应写法）：
 
 ```cpp
 U8g2SpriteRenderer renderer(u8g2);
 void setup() {
     u8g2.begin();
-    if (!renderer.hasFullBuffer()) {
-        // 构造选错了（不是 _F_ 全缓冲），精灵永远不会画出来——开发期应在这里报错/停机
+    if (renderer.needsPictureLoop()) {
+        // 页/半缓冲构造：按 picture loop 写法绘制（见 examples/PagedBufferSprite）
+    } else {
+        // _F_ 全缓冲：按 1.3 的 clearBuffer/sendBuffer 一次式序列绘制
     }
 }
 ```
 
-代价提示：全缓冲吃 RAM。以 ATmega328P（Arduino UNO，2 KB SRAM）配 128×64 的 `_F_` 缓冲为例，显示缓冲本身占 **1024 字节（128×64/8）**，约一半 SRAM。选型时要把这笔账算进去；本库不支持用页缓冲省 RAM（原因见开发指南）。
-
 ### 1.3 每帧的绘制顺序
 
-精灵直接合成进同一个 U8g2 缓冲，所以一帧的顺序是固定的：
+精灵直接合成进同一个 U8g2 缓冲，所以一帧的顺序是固定的。全缓冲（`_F_`）写法：
 
 ```cpp
 u8g2.clearBuffer();        // 1. 清屏
@@ -79,6 +87,18 @@ u8g2.sendBuffer();         // 4. 一次性刷屏
 ```
 
 反过来先画精灵再画背景，背景会盖掉精灵。`ERASE` 等模式依赖已画好的背景像素存在，同样要放在背景之后。
+
+页/半缓冲（`_1_`/`_2_`）用 U8g2 的 picture loop：状态推进在循环外做一次，循环内每页按同样的「先背景、再精灵」顺序重画，`firstPage()`/`nextPage()` 自带的自动清屏使循环内不必再调 `clearBuffer()`（若关了 auto page clear 再自行清）：
+
+```cpp
+sprite.update(dt);         // 0. 推进动画状态（循环外，整帧一次）
+
+u8g2.firstPage();
+do {
+    // 先画背景/文字（每页重复绘制，U8g2 只保留当前页条带）
+    sprite.draw(renderer); // 再画精灵（自动裁剪到当前页窗口）
+} while (u8g2.nextPage());
+```
 
 ---
 
@@ -329,12 +349,13 @@ python3 tools/gen_assets.py --input f0.png f1.png f2.png --name spin --layout ma
 
 ## 9. 示例导览
 
-`examples/` 下每个子目录是一个可独立编译上传的 Arduino 示例，均用 SSD1306 128×64 全缓冲构造，在其他 `_F_` 构造下原理相同（改构造行与接线即可）。
+`examples/` 下每个子目录是一个可独立编译上传的 Arduino 示例，除注明外均用 SSD1306 128×64 全缓冲（`_F_`）构造，在其他 `_F_` 构造下原理相同（改构造行与接线即可）；`PagedBufferSprite` 用 `_1_` 页构造演示 picture loop 写法。
 
 | 示例 | 演示什么 | 关键 API |
 |---|---|---|
 | `StaticSprite` | 最简静态贴图（本指南第 2 节） | `setAsset / setPosition / setMode / draw` |
 | `SpriteAnimation` | 两帧脉冲动画与帧率解耦（背景文字上方以 SELF_MASKED 叠加） | `play / update(dt)`、millis 差值 |
+| `PagedBufferSprite` | `_1_` 页缓冲：picture loop 内逐页重绘，跨页界精灵自动拼接；`update` 在循环外 | `needsPictureLoop()`、`firstPage()/nextPage()` |
 | `SpriteDrawModes` | 五种模式在棋盘格背景上轮换 | 渲染器直绘、三布局资产各一份 |
 | `TransparentSprite` | SELF_MASKED 与 OVERWRITE 的直观对比 | 渲染器直绘 |
 | `ExternalMask` | 掩码宽于位图时透明区外切出黑边轮廓（12×8 多字节行） | `ASSET_EXTERNAL_MASK + SPRITE_EXTERNAL_MASK` |
@@ -349,7 +370,8 @@ python3 tools/gen_assets.py --input f0.png f1.png f2.png --name spin --layout ma
 
 | 现象 | 首要怀疑 | 怎么确认/修 |
 |---|---|---|
-| 精灵完全不画 | 显示对象不是 `_F_` 全缓冲构造（最常见） | `setup()` 里查 `renderer.hasFullBuffer()`（见 1.2）；改 `_F_` 构造 |
+| 精灵完全不画 | 页/半缓冲构造下在 picture loop 之外调用了 `sprite.draw()`，或循环提前退出 | 页构造须在 `firstPage()`/`nextPage()` 循环体内绘制（见 1.2/1.3）；`setup()` 里可用 `renderer.needsPictureLoop()` 核对构造与写法的配对 |
+| 只有屏幕顶部一页有图，其余空白 | `_1_`/`_2_` 页构造却用了 `clearBuffer()+sendBuffer()` 一次式写法 | 页构造须用 picture loop（`firstPage()`/`do{…}while(nextPage())`，见 1.2/1.3 与 `PagedBufferSprite` 示例）；或改 `_F_` 构造 |
 | 精灵完全不画 | 模式与布局不匹配（如对 PLAIN 资产用 `SPRITE_PLUS_MASK`） | 底层拒绝、`Sprite`/`Renderer` 路径静默吞掉错误——没有任何提示。用支持返回值的直连 `blitClipped`（开发者工具）或对照第 5 节兼容表逐项核对 |
 | 精灵完全不画 | 帧号越界、资产宽/高/帧数为 0 | `frame < frameCount`；Sprite 内部帧号由动画维护，手动 `setFrame` 超界会被钳住不跳 |
 | 精灵完全不画 | 位置完全在屏外，或 `setVisible(false)` | 逐项核对坐标（允许负数，但 `x+w<=0` 等即完全出界） |
@@ -371,7 +393,7 @@ python3 tools/gen_assets.py --input f0.png f1.png f2.png --name spin --layout ma
 
 - **零堆分配**：`src/` 不用 `malloc/new`、不依赖 STL，绘制只读 PROGMEM 并写显示缓冲，适合小 RAM MCU。
 - **算法成本**：每个目的字节逐位（8 次）从源位图聚集，复杂度约为「覆盖的目的字节数 × 8 次源读取」；模式带掩码时再加一倍读取。AVR 上每次 `pgm_read_byte` 都是实打实开销——几十像素的小精灵无感，全屏图（128×64=1024 目的字节）逐帧用它绘制则明显不划算：全屏静态图请用 U8g2 自己的位图绘制或直接预填缓冲，库主要面向小到中等精灵。
-- **RAM 大头在全缓冲本身**（见 1.2 按屏幕尺寸估算：缓冲字节数 = 宽 × 高 / 8），资产描述符本身可忽略（每资产约 10–20 字节），位图进 PROGMEM 不吃 SRAM。
-- 绘制顺序上避免无谓重绘整屏精灵没有问题，瓶颈主要在源读取次数与 `sendBuffer()` 的总线传输，而非合成公式本身。
+- **RAM 大头在显示缓冲本身**：全缓冲按 宽 × 高 / 8 估算（如 128×64 = 1024 B），页缓冲只占当前页窗口（宽 × 8 × 页数，`_1_` 时 128×64 屏仅 128 B）。RAM 紧张的板子（如 UNO）优先考虑 `_1_`/`_2_` 构造 + picture loop（见 1.2）；资产描述符本身可忽略（每资产约 10–20 字节），位图进 PROGMEM 不吃 SRAM。
+- 绘制顺序上避免无谓重绘整屏精灵没有问题，瓶颈主要在源读取次数与刷屏总线传输（全缓冲的 `sendBuffer()`、页模式下每页的 `nextPage()` 发送），而非合成公式本身。页模式下精灵的源读取总量与全缓冲相同（窗口外的页直接空操作），但背景/文字要逐页重复绘制，整体帧率低于全缓冲。
 
 下一节：接口速查见 [API_REFERENCE.md](API_REFERENCE.md)；改库/移植见 [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md)；已知问题见 [DESIGN_REVIEW.md](DESIGN_REVIEW.md)。
