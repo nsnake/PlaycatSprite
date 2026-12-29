@@ -1,0 +1,21 @@
+{
+    "name": "PlaycatSprite",
+    "version": "0.1.0",
+    "description": "Sprite rendering and animation for U8g2 monochrome displays (Arduboy2-style draw modes). XBM row-major assets in PROGMEM, five draw modes, frame animation decoupled from the main loop rate, per-destination-byte gather blit with full edge clipping and negative-coordinate support, horizontal/vertical flip.",
+    "keywords": "u8g2, sprite, monochrome, oled, animation, arduboy",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Playcat"
+        }
+    ],
+    "frameworks": "arduino",
+    "platforms": "*",
+    "headers": "PlaycatSprite.h",
+    "dependencies": [
+        {
+            "name": "U8g2",
+            "owners": ["olikraus"]
+        }
+    ]
+}

@@ -1,0 +1,76 @@
+#######################################
+# Syntax Coloring Map For PlaycatSprite
+#######################################
+
+#######################################
+# Datatypes (KEYWORD1)
+#######################################
+
+Sprite	KEYWORD1
+SpriteAsset	KEYWORD1
+SpriteRenderer	KEYWORD1
+U8g2SpriteRenderer	KEYWORD1
+Animation	KEYWORD1
+FrameBuffer	KEYWORD1
+SpriteMode	KEYWORD1
+SpriteFlip	KEYWORD1
+AssetLayout	KEYWORD1
+
+#######################################
+# Methods and Functions (KEYWORD2)
+#######################################
+
+setAsset	KEYWORD2
+setPosition	KEYWORD2
+setVisible	KEYWORD2
+setMode	KEYWORD2
+setFlip	KEYWORD2
+setFrame	KEYWORD2
+setAnimation	KEYWORD2
+setLoop	KEYWORD2
+play	KEYWORD2
+pause	KEYWORD2
+stop	KEYWORD2
+reset	KEYWORD2
+update	KEYWORD2
+draw	KEYWORD2
+begin	KEYWORD2
+setFrameRate	KEYWORD2
+getFrameDuration	KEYWORD2
+getFrame	KEYWORD2
+isPlaying	KEYWORD2
+isFinished	KEYWORD2
+getAsset	KEYWORD2
+getX	KEYWORD2
+getY	KEYWORD2
+isVisible	KEYWORD2
+getMode	KEYWORD2
+getFlip	KEYWORD2
+compose	KEYWORD2
+layoutCompatible	KEYWORD2
+blitClipped	KEYWORD2
+resolveAssetPlanes	KEYWORD2
+spriteBytesPerRow	KEYWORD2
+spriteFrameSize	KEYWORD2
+pageCount	KEYWORD2
+clear	KEYWORD2
+getPixel	KEYWORD2
+setPixel	KEYWORD2
+hasFullBuffer	KEYWORD2
+
+#######################################
+# Constants (LITERAL1)
+#######################################
+
+SPRITE_OVERWRITE	LITERAL1
+SPRITE_SELF_MASKED	LITERAL1
+SPRITE_ERASE	LITERAL1
+SPRITE_EXTERNAL_MASK	LITERAL1
+SPRITE_PLUS_MASK	LITERAL1
+SPRITE_FLIP_NONE	LITERAL1
+SPRITE_FLIP_H	LITERAL1
+SPRITE_FLIP_V	LITERAL1
+SPRITE_FLIP_HV	LITERAL1
+ASSET_PLAIN	LITERAL1
+ASSET_EXTERNAL_MASK	LITERAL1
+ASSET_PLUS_MASK	LITERAL1
